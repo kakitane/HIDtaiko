@@ -68,6 +68,9 @@ const MSG = {
   keyReceived: ["キー配置受信完了", "Key layout received"],
   keyReceiveFail:["キー配置受信失敗", "Key layout receive failed"],
   hidConnected:["接続済み", "Connected"],
+  autoConnected:["前回の接続器に自動で接続しました", "Reconnected to your device automatically"],
+  modeSwitchedReconnected:["保存・切替完了。切り替え後の接続器に自動で接続しました",
+                           "Saved and switched. Reconnected to the device automatically"],
   hidUnsupported:["このブラウザでは接続できません。パソコン版の Chrome / Edge か、Android の Chrome で開いてください（iPhone・Safari・Firefox は非対応です）",
                   "This browser cannot connect. Open this page in desktop Chrome / Edge or Chrome for Android (iPhone, Safari and Firefox are not supported)"],
   hidNotFound: ["デバイスが見つかりません。USBケーブルを挿し直してもう一度お試しください（充電専用ケーブルでは認識しません）",
@@ -293,24 +296,37 @@ const hidReadAll = () => hidBurst(0x03, CFG_SYNC, CFG_N * 2 + 1, 3000, CFG_N_OLD
 // 計測値の読み戻し: LE16×CFG_STAT_N。読むと同時にファーム側の統計はリセットされる
 const hidReadStat = () => hidBurst(0x05, CFG_SYNC_STAT, CFG_STAT_N * 2);
 
+// PCモードは設定用HID（VID 0xCAFE, Usage Page 0xFF00）、SwitchモードはHORI互換（0x0F0D）。
+// PIDはモードや「USB識別子」で複数あるので絞らない
+const HID_FILTERS = [
+  { vendorId: 0xCAFE, usagePage: 0xFF00 },
+  { vendorId: 0x0F0D },
+];
+
+// requestDevice と同じ条件で、許可済みデバイスから接続器の設定チャネルだけを選ぶ。
+// PCモードはキーボードのインターフェースも同じVIDで並ぶので、Usage Pageで設定用に絞る
+function isHidtaikoConfig(dev) {
+  return HID_FILTERS.some(f => dev.vendorId === f.vendorId &&
+    (f.usagePage === undefined || dev.collections.some(c => c.usagePage === f.usagePage)));
+}
+
+// 手動・自動接続の共通部分。auto=true なら自動で繋いだことを表示する
+async function openHid(dev, auto) {
+  if (!dev.opened) await dev.open();
+  hidDevice = dev;
+  setDot("connected");
+  setStatus(auto ? "autoConnected" : "hidConnected");
+}
+
 document.getElementById("hidConnection").addEventListener("click", async () => {
   if (!navigator.hid && navigator.usb) return usbConnect();
   if (!navigator.hid) { setDot("error"); setStatus("hidUnsupported"); return; }
   try {
     setDot("connecting");
     setStatus("selecting");
-    // PCモードは設定用HID（VID 0xCAFE, Usage Page 0xFF00）、SwitchモードはHORI互換（0x0F0D）。
-    // PIDはモードや「USB識別子」で複数あるので絞らない
-    const [dev] = await navigator.hid.requestDevice({ filters: [
-      { vendorId: 0xCAFE, usagePage: 0xFF00 },
-      { vendorId: 0x0F0D },
-    ] });
+    const [dev] = await navigator.hid.requestDevice({ filters: HID_FILTERS });
     if (!dev) { setDot("error"); setStatus("hidNotFound"); return; }
-    if (!dev.opened) await dev.open();
-
-    hidDevice = dev;
-    setDot("connected");
-    setStatus("hidConnected");
+    await openHid(dev, false);
     window.GaEvents && GaEvents.track("device_connect", { result: "ok", version: "v13", transport: "webhid" });
   } catch (error) {
     setDot("error");
@@ -337,43 +353,85 @@ async function usbConnect() {
       throw e;
     }
     if (!dev) { setDot("error"); setStatus("usbNotFound"); return; }
-    await dev.open();
-    if (dev.configuration === null) await dev.selectConfiguration(1);
-
-    const commIf = dev.configuration?.interfaces.find(itf => itf.alternates[0].interfaceClass === 0x02);
-    const dataIf = dev.configuration?.interfaces.find(itf => itf.alternates[0].interfaceClass === 0x0A);
-    const epIn = dataIf?.alternates[0].endpoints.find(ep => ep.direction === "in");
-    const epOut = dataIf?.alternates[0].endpoints.find(ep => ep.direction === "out");
-    if (!commIf || !dataIf || !epIn || !epOut) {
-      await dev.close();
-      throw new Error("CDC interface not found");
-    }
-
-    await dev.claimInterface(commIf.interfaceNumber);
-    await dev.claimInterface(dataIf.interfaceNumber);
-
-    // ファームのprintf(pico stdio_usb)はDTRが立っていないと応答を捨てる
-    await dev.controlTransferOut({
-      requestType: "class",
-      recipient: "interface",
-      request: 0x22,
-      value: 0x01,
-      index: commIf.interfaceNumber,
-    });
-
-    usbDev = dev;
-    cdcEpIn = epIn.endpointNumber;
-    cdcEpOut = epOut.endpointNumber;
-
-    startCdcReader(usbDev, cdcEpIn);
-    setDot("connected");
-    setStatus("hidConnected");
+    await openUsb(dev, false);
     window.GaEvents && GaEvents.track("device_connect", { result: "ok", version: "v13", transport: "webusb" });
   } catch (error) {
     setDot("error");
     setStatus("connectFail", error.message);
     window.GaEvents && GaEvents.track("device_connect", { result: "fail", version: "v13", transport: "webusb", reason: error.name || "unknown" });
     console.error("Error in usb connect:", error);
+  }
+}
+
+// CDCを開いて旧テキストコマンドを送れる状態にする（手動・自動接続の共通部分）
+async function openUsb(dev, auto) {
+  await dev.open();
+  if (dev.configuration === null) await dev.selectConfiguration(1);
+
+  const commIf = dev.configuration?.interfaces.find(itf => itf.alternates[0].interfaceClass === 0x02);
+  const dataIf = dev.configuration?.interfaces.find(itf => itf.alternates[0].interfaceClass === 0x0A);
+  const epIn = dataIf?.alternates[0].endpoints.find(ep => ep.direction === "in");
+  const epOut = dataIf?.alternates[0].endpoints.find(ep => ep.direction === "out");
+  if (!commIf || !dataIf || !epIn || !epOut) {
+    await dev.close();
+    throw new Error("CDC interface not found");
+  }
+
+  await dev.claimInterface(commIf.interfaceNumber);
+  await dev.claimInterface(dataIf.interfaceNumber);
+
+  // ファームのprintf(pico stdio_usb)はDTRが立っていないと応答を捨てる
+  await dev.controlTransferOut({
+    requestType: "class",
+    recipient: "interface",
+    request: 0x22,
+    value: 0x01,
+    index: commIf.interfaceNumber,
+  });
+
+  usbDev = dev;
+  cdcEpIn = epIn.endpointNumber;
+  cdcEpOut = epOut.endpointNumber;
+
+  startCdcReader(usbDev, cdcEpIn);
+  setDot("connected");
+  setStatus(auto ? "autoConnected" : "hidConnected");
+}
+
+// 一度「接続」で許可した接続器は、ページを開き直したときと挿し直したときに自動で繋ぐ。
+// 許可はブラウザがサイトごとに覚えている（接続器はチップIDをUSBシリアル番号として返すので、
+// ブラウザを閉じても残る）。候補が複数あるとどれを繋ぐべきか分からないので、そのときは手動の「接続」に任せる。
+// candidate は connect イベントで現れたデバイス。省略時は許可済みの一覧から探す
+let autoConnecting = false;
+async function autoConnect(candidate) {
+  if (hidDevice || usbDev || isBusy || autoConnecting) return;
+  autoConnecting = true;
+  let dev = null;
+  try {
+    // 起動モードの切替直後は「保存・切替完了」に続けて繋いだことを出す
+    const afterModeSwitch = currentMsg && currentMsg[0] === "modeSwitched";
+    if (navigator.hid) {
+      const list = candidate ? [candidate] : await navigator.hid.getDevices();
+      const found = list.filter(isHidtaikoConfig);
+      if (found.length !== 1 || hidDevice || usbDev) return;
+      dev = found[0];
+      await openHid(dev, true);
+      if (afterModeSwitch) setStatus("modeSwitchedReconnected");
+      window.GaEvents && GaEvents.track("device_autoconnect", { version: "v13", transport: "webhid" });
+    } else if (navigator.usb) {
+      const list = candidate ? [candidate] : await navigator.usb.getDevices();
+      const found = list.filter(d => d.vendorId === 0xCAFE);
+      if (found.length !== 1 || hidDevice || usbDev) return;
+      dev = found[0];
+      await openUsb(dev, true);
+      window.GaEvents && GaEvents.track("device_autoconnect", { version: "v13", transport: "webusb" });
+    }
+  } catch (error) {
+    // 他のタブが使っている等。手動の「接続」はそのまま使えるので、表示は変えずに未接続のまま残す
+    if (dev && dev !== hidDevice && dev !== usbDev) { try { await dev.close(); } catch (e) {} }
+    console.warn("Auto connect failed:", error);
+  } finally {
+    autoConnecting = false;
   }
 }
 
@@ -400,6 +458,11 @@ navigator.usb?.addEventListener("disconnect", event => {
   setDot(null);
   setStatus("disconnected");
 });
+
+// 挿し直し・起動モードの切替・ファーム更新後の再起動で接続器が現れたら繋ぎ直す。
+// connect イベントは許可済みのデバイスにしか来ない。WebUSB は WebHID が無いとき（Android）だけ使う
+navigator.hid?.addEventListener("connect", event => autoConnect(event.device));
+if (!navigator.hid) navigator.usb?.addEventListener("connect", event => autoConnect(event.device));
 
 BUTTON_CLICK_EVENT_DISC.addEventListener("click", async () => {
   await dropConnection();
@@ -884,3 +947,6 @@ function labelControls() {
 labelControls();
 // 言語を切り替えたら読み上げ名も切り替える
 document.getElementById("langToggle")?.addEventListener("change", labelControls);
+
+// ページを開いた時点で、前回許可した接続器が挿さっていれば繋ぐ
+if (navigator.hid || navigator.usb) autoConnect();

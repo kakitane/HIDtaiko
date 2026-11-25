@@ -432,7 +432,7 @@
         <div class="beginner-explain">
           <div class="detail-body i18n-ja">
             <ol>
-              <li>「接続」ボタンでデバイスを接続する<small>※ Chrome / Edge のみ</small></li>
+              <li>「接続」ボタンでデバイスを接続する<small>※ Chrome / Edge のみ。2回目からは、ページを開くと自動で接続されます</small></li>
               <li>「感度要求」で現在の設定をデバイスから読み込む</li>
               <li>感度スライダーを黄色の範囲内に調整する</li>
               <li>多重入力が起きる場合は該当するディレイを少し大きくする</li>
@@ -441,7 +441,7 @@
           </div>
           <div class="detail-body i18n-en">
             <ol>
-              <li>Click "Connect" and select the device<small>※ Chrome / Edge only</small></li>
+              <li>Click "Connect" and select the device<small>※ Chrome / Edge only. After the first time, the page reconnects automatically when opened</small></li>
               <li>Click "Request" to load current settings from the device</li>
               <li>Adjust sensitivity sliders within the yellow recommended range</li>
               <li>If phantom inputs occur, slightly increase the corresponding delay</li>
@@ -454,7 +454,7 @@
             <ol>
               <li>
                 「接続」で接続器を選択する
-                <small>※ Chrome / Edge 以外では接続できません</small>
+                <small>※ Chrome / Edge 以外では接続できません。2回目からは、ページを開くと自動で接続されます</small>
               </li>
               <li>「感度送信」でデフォルト感度を書き込むか、「感度要求」で現在の感度を読み込む</li>
               <li>スライダーで感度・各 Delay を調整する</li>
@@ -465,7 +465,7 @@
             <ol>
               <li>
                 Click "Connect" to select the device
-                <small>※ Chrome / Edge only</small>
+                <small>※ Chrome / Edge only. After the first time, the page reconnects automatically when opened</small>
               </li>
               <li>Click "Send" to write defaults, or "Request" to load current settings from the device</li>
               <li>Adjust sensitivity and delay parameters with the sliders</li>
@@ -864,7 +864,7 @@
   <script src="v13-picoboot.js?v=1"></script>
   <script src="v13-firmware-flash.js?v=1"></script>
   <script src="slider-number.js?v=1"></script>
-  <script src="v13.js?v=135.13"></script>
+  <script src="v13.js?v=135.15"></script>
   <script>
     if (sessionStorage.getItem('hidtaiko-open-fw')) {
       sessionStorage.removeItem('hidtaiko-open-fw');
